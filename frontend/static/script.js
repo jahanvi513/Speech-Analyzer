@@ -1,120 +1,207 @@
 let mediaRecorder;
 let recordedChunks = [];
-let timerInterval;
-let seconds = 0;
 
+// -----------------------------
+// Clerk Auth Handling
+// -----------------------------
+window.addEventListener("load", async () => {
+
+    await Clerk.load();
+
+    const loginBtn = document.getElementById("loginBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const email = document.getElementById("userEmail");
+
+    // 🚨 FORCE LOGIN IF NO SESSION
+    if (!Clerk.session) {
+
+        loginBtn.style.display = "block";
+        logoutBtn.style.display = "none";
+        email.innerText = "";
+
+        // 🔥 AUTO OPEN LOGIN POPUP
+        Clerk.openSignIn();
+
+        loginBtn.onclick = () => {
+            Clerk.openSignIn();
+        };
+
+    } else {
+
+        loginBtn.style.display = "none";
+        logoutBtn.style.display = "block";
+
+        email.innerText = Clerk.user.primaryEmailAddress.emailAddress;
+
+        logoutBtn.onclick = async () => {
+            await Clerk.signOut();
+
+            // 🔥 FULL RESET (prevents auto-login issue)
+            window.location.href = "/";
+        };
+
+        loadHistory();
+    }
+});
+
+
+// -----------------------------
+// UI Controls
+// -----------------------------
 function showUpload() {
-    document.getElementById('uploadSection').style.display = 'block';
-    document.getElementById('recordSection').style.display = 'none';
+    document.getElementById("uploadSection").style.display = "block";
+    document.getElementById("recordSection").style.display = "none";
 }
 
 function showRecord() {
-    document.getElementById('recordSection').style.display = 'block';
-    document.getElementById('uploadSection').style.display = 'none';
-}
+    document.getElementById("recordSection").style.display = "block";
+    document.getElementById("uploadSection").style.display = "none";
 
-function startRecording() {
     recordedChunks = [];
-    navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-        mediaRecorder = new MediaRecorder(stream);
-        mediaRecorder.ondataavailable = e => recordedChunks.push(e.data);
-        mediaRecorder.onstop = () => {
-            const audioBlob = new Blob(recordedChunks, { type: 'audio/wav' });
-            const audioUrl = URL.createObjectURL(audioBlob);
-            document.getElementById('audioPlayback').src = audioUrl;
-            document.querySelector('#recordSection button[onclick="submitRecordedAudio()"]').disabled = false;
-        };
-        mediaRecorder.start();
-        document.querySelector('#recordSection button[onclick="stopRecording()"]').disabled = false;
-        seconds = 0;
-        timerInterval = setInterval(updateTimer, 1000);
-    });
+
+    navigator.mediaDevices.getUserMedia({ audio: true })
+        .then(stream => {
+            mediaRecorder = new MediaRecorder(stream);
+
+            mediaRecorder.ondataavailable = e => {
+                if (e.data.size > 0) recordedChunks.push(e.data);
+            };
+
+            mediaRecorder.start();
+        })
+        .catch(err => {
+            console.error("Mic error:", err);
+            alert("Microphone access denied");
+        });
 }
 
 function stopRecording() {
-    mediaRecorder.stop();
-    clearInterval(timerInterval);
-    document.getElementById('timer').textContent = "00:00";
-    document.querySelector('#recordSection button[onclick="stopRecording()"]').disabled = true;
+    if (mediaRecorder) {
+        mediaRecorder.stop();
+    }
 }
 
-function updateTimer() {
-    seconds++;
-    const min = String(Math.floor(seconds / 60)).padStart(2, '0');
-    const sec = String(seconds % 60).padStart(2, '0');
-    document.getElementById('timer').textContent = `${min}:${sec}`;
-}
 
+// -----------------------------
+// Submit Audio
+// -----------------------------
 function submitAudio() {
-    const file = document.getElementById('audioUpload').files[0];
-    if (!file) return;
+
+    const file = document.getElementById("audioUpload").files[0];
+
+    if (!file) {
+        alert("Please select a file first");
+        return;
+    }
+
     const formData = new FormData();
-    formData.append('audio', file);
-    analyzeAudio(formData);
+    formData.append("audio", file);
+
+    analyze(formData);
 }
 
 function submitRecordedAudio() {
-    const audioBlob = new Blob(recordedChunks, { type: 'audio/wav' });
+
+    if (recordedChunks.length === 0) {
+        alert("No recording found");
+        return;
+    }
+
+    const blob = new Blob(recordedChunks, { type: "audio/wav" });
+
     const formData = new FormData();
-    formData.append('audio', audioBlob);
-    analyzeAudio(formData);
+    formData.append("audio", blob, "recording.wav");
+
+    analyze(formData);
 }
 
-function saveApiKey() {
-    const apiKey = document.getElementById("apiKey").value;
-    if (!apiKey) {
-        alert("Please enter a valid API key!");
+
+// -----------------------------
+// ANALYZE FUNCTION
+// -----------------------------
+async function analyze(formData) {
+
+    if (!Clerk.session) {
+        alert("Please login first");
+        Clerk.openSignIn();
         return;
     }
 
-    sessionStorage.setItem("openai_api_key", apiKey);
-    document.getElementById("api-key-container").style.display = "none";
+    const token = await Clerk.session.getToken();
 
-    alert("API key saved for this session only.");
-}
+    // ✅ MODEL SELECTION
+    const model =
+        document.getElementById("modelSelectUpload")?.value ||
+        document.getElementById("modelSelectRecord")?.value ||
+        "anthropic/claude-3.5-sonnet";
 
-function addAnalysisToTable(analysis) {
-    const table = document.getElementById("analysisTable").getElementsByTagName("tbody")[0];
-    const row = table.insertRow();
+    formData.append("model", model);
 
-    row.insertCell(0).innerText = analysis.datetime;
-    row.insertCell(1).innerText = analysis.audio_name;
-    row.insertCell(2).innerText = analysis.overall_score;
-    row.insertCell(3).innerText = analysis.language;
-    row.insertCell(4).innerText = analysis.clarity;
-    row.insertCell(5).innerText = analysis.confidence;
-    row.insertCell(6).innerText = analysis.fluency;
-    row.insertCell(7).innerText = analysis.topic_relevance;
-    row.insertCell(8).innerText = analysis.strong_points;
-    row.insertCell(9).innerText = analysis.improvements;
-    row.insertCell(10).innerText = analysis.filler_words;
-    row.insertCell(11).innerText = analysis.general_feedback;
-}
-
-function analyzeAudio(formData) {
-    const apiKey = sessionStorage.getItem("openai_api_key");
-    if (!apiKey) {
-        alert("Please enter and save your OpenAI API key before analyzing audio.");
-        return;
-    }
-
-    formData.append("api_key", apiKey);
-
-    fetch('/analyze', { method: 'POST', body: formData })
-        .then(res => res.json())
-        .then(data => {
-            if (data.error) {
-                document.getElementById('transcription').textContent = "";
-                alert("Error: " + data.error);
-                return;
-            }
-
-            document.getElementById('transcription').textContent = data.transcription;
-            addAnalysisToTable(data.analysis);
-            document.getElementById("analysisTableContainer").style.display = "block";
-        })
-        .catch(err => {
-            console.error("Fetch error:", err);
-            alert("An error occurred while analyzing. Check console for details.");
+    try {
+        const res = await fetch("/analyze", {
+            method: "POST",
+            headers: {
+                Authorization: `Bearer ${token}`
+            },
+            body: formData
         });
+
+        const data = await res.json();
+
+        if (data.error) {
+            alert("Error: " + data.error);
+            return;
+        }
+
+        document.getElementById("transcription").innerText = data.transcription || "";
+        document.getElementById("summary").innerText = data.summary || "";
+        document.getElementById("sentiment").innerText =
+            data.evaluation || data.sentiment || "";
+
+        loadHistory();
+
+    } catch (err) {
+        console.error("Analyze error:", err);
+        alert("Something went wrong. Check console.");
+    }
+}
+
+
+// -----------------------------
+// LOAD HISTORY
+// -----------------------------
+async function loadHistory() {
+
+    if (!Clerk.session) return;
+
+    const token = await Clerk.session.getToken();
+
+    try {
+        const res = await fetch("/api/history", {
+            headers: {
+                Authorization: `Bearer ${token}`
+            }
+        });
+
+        const history = await res.json();
+
+        const table = document.getElementById("history");
+        table.innerHTML = "";
+
+        history.forEach(item => {
+
+            const row = document.createElement("tr");
+
+            row.innerHTML = `
+                <td>${item.created_at}</td>
+                <td>${item.audio_name}</td>
+                <td>${item.summary}</td>
+            `;
+
+            table.appendChild(row);
+        });
+
+    } catch (err) {
+        console.error("History error:", err);
+    }
 }
